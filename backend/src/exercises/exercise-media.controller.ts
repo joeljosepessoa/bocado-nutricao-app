@@ -2,7 +2,9 @@ import { Controller, Get, Headers, NotFoundException, Param, Res } from '@nestjs
 import { Role } from '@prisma/client';
 import type { Response } from 'express';
 import { Roles } from '../common/decorators/roles.decorator';
+import { PrismaService } from '../common/prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
+import { UPLOADED_MEDIA_MARK } from './exercise-media-storage.service';
 
 export const EXERCISE_MEDIA_KEY_PREFIX = 'exercise-media/';
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -14,11 +16,17 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/;
  * é estável e endereçada pelo conteúdo (SHA-256), então é seguro cachear
  * por muito tempo (`immutable`). Continua autenticado (JWT de qualquer
  * papel logado) — não é uma URL pública.
+ *
+ * Também entrega o GIF/imagem que o profissional ENVIOU para um exercício dele
+ * (ExerciseMedia marcada com `envio:`), guardado no storage geral.
  */
 @Controller('exercise-media')
 @Roles(Role.professional, Role.client, Role.admin)
 export class ExerciseMediaController {
-  constructor(private readonly storage: StorageService) {}
+  constructor(
+    private readonly storage: StorageService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Get(':sha256')
   async serve(
@@ -38,8 +46,12 @@ export class ExerciseMediaController {
       return;
     }
 
-    const buffer = await this.storage.read(`${EXERCISE_MEDIA_KEY_PREFIX}${sha256}.gif`);
-    res.setHeader('Content-Type', 'image/gif');
+    const uploaded = await this.prisma.exerciseMedia.findFirst({
+      where: { sha256, sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } },
+      select: { storageKey: true, contentType: true },
+    });
+    const buffer = await this.storage.read(uploaded?.storageKey ?? `${EXERCISE_MEDIA_KEY_PREFIX}${sha256}.gif`);
+    res.setHeader('Content-Type', uploaded?.contentType ?? 'image/gif');
     res.setHeader('Content-Length', String(buffer.byteLength));
     res.send(buffer);
   }

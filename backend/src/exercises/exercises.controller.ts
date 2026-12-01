@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Role } from '@prisma/client';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -7,6 +8,7 @@ import { ExercisesService } from './exercises.service';
 import { CreateExerciseDto } from './dto/create-exercise.dto';
 import { UpdateExerciseDto } from './dto/update-exercise.dto';
 import { LinkLibraryGifDto } from './dto/link-library-gif.dto';
+import { EXERCISE_MEDIA_UPLOAD_LIMITS } from './exercise-media-upload';
 
 @Controller('exercises')
 @Roles(Role.professional)
@@ -55,7 +57,15 @@ export class ExercisesController {
     return this.exercisesService.linkLibraryGif(user.id, id, dto.fromExerciseId);
   }
 
-  /** Desfaz a ligação acima. */
+  /** GIF ou imagem (PNG, JPG, WebP) enviado pelo profissional para um exercício particular dele. */
+  @Post(':id/gif/upload')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', { limits: EXERCISE_MEDIA_UPLOAD_LIMITS }))
+  uploadOwnGif(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string, @UploadedFile() file: Express.Multer.File | undefined) {
+    return this.exercisesService.uploadOwnGif(user.id, id, file);
+  }
+
+  /** Desfaz a ligação acima ou o envio. */
   @Delete(':id/gif')
   @HttpCode(204)
   async unlinkLibraryGif(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {

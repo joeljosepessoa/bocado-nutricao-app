@@ -633,6 +633,17 @@ export async function linkLibraryGif(exerciseId: string, fromExerciseId: string)
   await apiClient.post(`/exercises/${exerciseId}/gif`, { fromExerciseId });
 }
 
+/** GIF ou imagem (PNG, JPG, WebP) do computador do profissional para um exercício particular dele. */
+export async function uploadExerciseGif(exerciseId: string, file: File): Promise<{ id: string; gifUrl: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await apiClient.post<{ id: string; gifUrl: string }>(`/exercises/${exerciseId}/gif/upload`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data;
+}
+
+/** Tira o GIF escolhido da biblioteca ou o enviado pelo profissional. */
 export async function unlinkLibraryGif(exerciseId: string): Promise<void> {
   await apiClient.delete(`/exercises/${exerciseId}/gif`);
 }

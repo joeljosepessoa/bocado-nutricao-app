@@ -9,6 +9,7 @@ import { Modal } from '../components/Modal';
 import { apiErrorMessage } from '../dietEditor/draftEdit';
 import type { GifCandidate, WithoutGifItem } from '../types/api';
 import styles from './ExerciseLibrary.module.css';
+import { OwnGifUpload } from './OwnGifUpload';
 
 const usageText = (item: WithoutGifItem) =>
   item.uses === 0
@@ -24,7 +25,7 @@ function useDebounced<T>(value: T, ms = 300): T {
   return debounced;
 }
 
-/** Escolher o GIF: sugestões (ou busca na biblioteca), o GIF da escolhida e "Usar este GIF". */
+/** Escolher o GIF: sugestões (ou busca na biblioteca), o GIF da escolhida e "Usar este GIF" — ou enviar um GIF do computador. */
 function ChooseGifModal({ item, onClose, onLinked }: { item: WithoutGifItem; onClose: () => void; onLinked: (from: GifCandidate) => void }) {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<GifCandidate | null>(item.suggestions[0] ?? null);
@@ -98,6 +99,10 @@ function ChooseGifModal({ item, onClose, onLinked }: { item: WithoutGifItem; onC
             {error}
           </div>
         ) : null}
+        <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <strong>Não achou na biblioteca?</strong>
+          <OwnGifUpload exerciseId={item.id} onUploaded={(gifUrl, fileName) => onLinked({ id: `envio:${item.id}`, name: `seu arquivo (${fileName})`, section: null, gifUrl })} />
+        </div>
       </div>
     </Modal>
   );

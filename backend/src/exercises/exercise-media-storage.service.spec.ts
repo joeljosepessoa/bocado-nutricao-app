@@ -171,9 +171,22 @@ describe('ExerciseMediaStorage', () => {
     expect(signed).not.toHaveBeenCalled();
   });
 
+  it('GIF enviado pelo profissional: caminho /exercise-media/<sha256> da nossa API, sem assinar no R2 (ativo ou não)', async () => {
+    const sha = 'b'.repeat(64);
+    const sent = { storageKey: 'uuid.gif', curationStatus: APPROVED, sha256: sha, sourceFileName: 'envio:rosca.gif' };
+    for (const env of [fullEnv, {}]) {
+      const storage = new ExerciseMediaStorage(configWith(env));
+      await expect(storage.resolveImageUrl({ imageUrl: 'https://cdn.exemplo.com/x.gif', media: [sent] })).resolves.toBe(`/exercise-media/${sha}`);
+    }
+    expect(signed).not.toHaveBeenCalled();
+    // Principal da biblioteca na frente continua sendo a exibida.
+    const storage = new ExerciseMediaStorage(configWith(fullEnv));
+    await expect(storage.resolveImageUrl({ imageUrl: null, media: [{ storageKey: 'exercises/a.gif', curationStatus: APPROVED }, sent] })).resolves.toBe(fakeSignedUrl('exercises/a.gif'));
+  });
+
   it('consulta: todas as imagens, principal primeiro, depois sortOrder, data e id', () => {
     expect(PRIMARY_EXERCISE_MEDIA_QUERY.orderBy).toEqual([{ isPrimary: 'desc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]);
-    expect(PRIMARY_EXERCISE_MEDIA_QUERY.select).toEqual({ storageKey: true, curationStatus: true });
+    expect(PRIMARY_EXERCISE_MEDIA_QUERY.select).toEqual({ storageKey: true, curationStatus: true, sha256: true, sourceFileName: true });
     expect(PRIMARY_EXERCISE_MEDIA_QUERY.where).toEqual({ contentType: { startsWith: 'image/' } });
   });
 

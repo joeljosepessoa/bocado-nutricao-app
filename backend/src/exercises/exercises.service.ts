@@ -1,11 +1,20 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { Exercise, ExerciseMediaCurationStatus, ExerciseScope, Prisma, Role, WorkoutVersionStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { AuthenticatedUser } from '../common/types/authenticated-user';
 import { CreateExerciseDto } from './dto/create-exercise.dto';
 import { UpdateExerciseDto } from './dto/update-exercise.dto';
 import { normalizeExerciseName, type CatalogExerciseRef } from './exercise-name-matching';
-import { ExerciseMediaStorage, PRIMARY_EXERCISE_MEDIA_QUERY, type ExerciseWithMedia } from './exercise-media-storage.service';
+import {
+  ExerciseMediaStorage,
+  PRIMARY_EXERCISE_MEDIA_QUERY,
+  UPLOADED_MEDIA_MARK,
+  uploadedMediaPath,
+  type ExerciseWithMedia,
+} from './exercise-media-storage.service';
+import { assertExerciseMediaFile, cleanFileName } from './exercise-media-upload';
+import { StorageService } from '../storage/storage.service';
 import { buildGifIndex, suggestGifCandidates } from './exercise-gif-suggestions';
 
 /** Marca, em ExerciseMedia.sourceFileName, o GIF ligado da biblioteca (o que "Desfazer" pode tirar). */
@@ -21,9 +30,12 @@ export const NO_GROUP = '__sem_grupo__';
 
 @Injectable()
 export class ExercisesService {
+  private readonly logger = new Logger(ExercisesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly mediaStorage: ExerciseMediaStorage,
+    private readonly storage: StorageService,
   ) {}
 
   // Fase 15: mesma regra de foods.service.ts — global só é visível a outros
@@ -341,9 +353,11 @@ export class ExercisesService {
     const [source] = await this.libraryWithGif({ id: fromExerciseId });
     if (!source) throw new NotFoundException('Exercício da biblioteca com GIF não encontrado.');
 
-    await this.prisma.$transaction(async (tx) => {
+    const uploaded = await this.prisma.$transaction(async (tx) => {
+      const sent = await tx.exerciseMedia.findMany({ where: { exerciseId, sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } }, select: { storageKey: true } });
       await tx.exerciseMedia.updateMany({ where: { exerciseId }, data: { isPrimary: false } });
-      await tx.exerciseMedia.deleteMany({ where: { exerciseId, sourceFileName: { startsWith: LIBRARY_GIF_MARK } } });
+      // O GIF escolhido na biblioteca substitui o anterior — o da biblioteca ou o enviado pelo profissional.
+      await tx.exerciseMedia.deleteMany({ where: { exerciseId, OR: [{ sourceFileName: { startsWith: LIBRARY_GIF_MARK } }, { sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } }] } });
       await tx.exerciseMedia.create({
         data: {
           exerciseId,
@@ -368,15 +382,74 @@ export class ExercisesService {
           },
         });
       }
+      return sent.map((m) => m.storageKey);
     });
+    await this.deleteStoredQuietly(uploaded);
     return { id: exerciseId, gifUrl: await this.mediaStorage.presignedGetUrl(source.storageKey), fromExercise: { id: source.id, name: source.name } };
   }
 
-  /** Desfaz `linkLibraryGif`: tira só o GIF que veio da biblioteca. */
+  /**
+   * GIF (ou imagem) enviado pelo profissional para um exercício particular dele. O arquivo vai para o storage
+   * geral (o mesmo das fotos) e passa a ser o GIF exibido — substitui o GIF ligado da biblioteca ou o envio
+   * anterior. Nome, treinos publicados e cargas registradas não mudam.
+   */
+  async uploadOwnGif(professionalId: string, exerciseId: string, file: { buffer: Buffer; size: number; originalname?: string } | undefined) {
+    await this.ownPrivateExercise(professionalId, exerciseId);
+    const contentType = assertExerciseMediaFile(file);
+    const { buffer } = file!;
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    const { storageKey, sizeBytes } = await this.storage.save(buffer, contentType);
+
+    let previous: string[] = [];
+    try {
+      previous = await this.prisma.$transaction(async (tx) => {
+        const old = await tx.exerciseMedia.findMany({ where: { exerciseId, sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } }, select: { storageKey: true } });
+        await tx.exerciseMedia.updateMany({ where: { exerciseId }, data: { isPrimary: false } });
+        await tx.exerciseMedia.deleteMany({ where: { exerciseId, OR: [{ sourceFileName: { startsWith: LIBRARY_GIF_MARK } }, { sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } }] } });
+        await tx.exerciseMedia.create({
+          data: {
+            exerciseId,
+            storageKey,
+            contentType,
+            sizeBytes,
+            sha256,
+            curationStatus: ExerciseMediaCurationStatus.approved,
+            isPrimary: true,
+            sourceFileName: `${UPLOADED_MEDIA_MARK}${cleanFileName(file!.originalname)}`,
+            reviewedAt: new Date(),
+          },
+        });
+        return old.map((m) => m.storageKey);
+      });
+    } catch (error) {
+      await this.deleteStoredQuietly([storageKey]);
+      throw error;
+    }
+    await this.deleteStoredQuietly(previous);
+    return { id: exerciseId, gifUrl: uploadedMediaPath(sha256) };
+  }
+
+  /** Desfaz `linkLibraryGif` ou `uploadOwnGif`: tira o GIF ligado da biblioteca e o enviado pelo profissional. */
   async unlinkLibraryGif(professionalId: string, exerciseId: string) {
     await this.ownPrivateExercise(professionalId, exerciseId);
-    const removed = await this.prisma.exerciseMedia.deleteMany({ where: { exerciseId, sourceFileName: { startsWith: LIBRARY_GIF_MARK } } });
-    if (removed.count === 0) throw new NotFoundException('Este exercício não tem GIF ligado da biblioteca.');
+    const uploaded = await this.prisma.exerciseMedia.findMany({ where: { exerciseId, sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } }, select: { storageKey: true } });
+    const removed = await this.prisma.exerciseMedia.deleteMany({
+      where: { exerciseId, OR: [{ sourceFileName: { startsWith: LIBRARY_GIF_MARK } }, { sourceFileName: { startsWith: UPLOADED_MEDIA_MARK } }] },
+    });
+    if (removed.count === 0) throw new NotFoundException('Este exercício não tem GIF escolhido ou enviado.');
+    await this.deleteStoredQuietly(uploaded.map((m) => m.storageKey));
+  }
+
+  /** Arquivos enviados que nenhum registro usa mais. Falha aqui não desfaz nada — só fica um arquivo órfão. */
+  private async deleteStoredQuietly(storageKeys: string[]) {
+    for (const storageKey of new Set(storageKeys)) {
+      try {
+        const stillUsed = await this.prisma.exerciseMedia.count({ where: { storageKey } });
+        if (stillUsed === 0) await this.storage.delete(storageKey);
+      } catch (error) {
+        this.logger.warn(`Não foi possível apagar um GIF enviado que não é mais usado (${error instanceof Error ? error.name : 'erro'}).`);
+      }
+    }
   }
 
   private async ownPrivateExercise(professionalId: string, exerciseId: string) {

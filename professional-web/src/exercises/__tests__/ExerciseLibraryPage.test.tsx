@@ -19,6 +19,7 @@ vi.mock('../../api/endpoints', () => ({
   listExercisesWithoutGif: vi.fn(),
   linkLibraryGif: vi.fn(),
   unlinkLibraryGif: vi.fn(),
+  uploadExerciseGif: vi.fn(),
   fetchExerciseMedia: vi.fn().mockResolvedValue(new Blob(['GIF89a'], { type: 'image/gif' })),
 }));
 
@@ -179,6 +180,58 @@ describe('Sem GIF', () => {
     await user.click(screen.getByRole('button', { name: 'Desfazer' }));
     expect(api.unlinkLibraryGif).toHaveBeenCalledWith('p1');
     expect(await screen.findByText('Sugestão: Cadeira Abdutora')).toBeInTheDocument();
+  });
+});
+
+describe('GIF enviado do computador', () => {
+  const gif = () => new File(['GIF89a'], 'rosca-bilateral.gif', { type: 'image/gif' });
+
+  it('"Sem GIF": não achou na biblioteca → envia o GIF do computador', async () => {
+    vi.mocked(api.listExercisesWithoutGif).mockResolvedValue([{ id: 'p2', name: 'Rosca no crossover com dois cabos', uses: 0, clients: 0, suggestions: [] }]);
+    vi.mocked(api.uploadExerciseGif).mockResolvedValue({ id: 'p2', gifUrl: '/exercise-media/novo' });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('tab', { name: 'Sem GIF (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Escolher GIF' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Não achou na biblioteca?')).toBeInTheDocument();
+    await user.upload(within(dialog).getByLabelText('Arquivo do GIF ou da imagem'), gif());
+    await waitFor(() => expect(api.uploadExerciseGif).toHaveBeenCalledWith('p2', expect.any(File)));
+    expect(await screen.findByText('GIF de: seu arquivo (rosca-bilateral.gif)')).toBeInTheDocument();
+  });
+
+  it('arquivo que não é GIF nem imagem: avisa e não envia', async () => {
+    vi.mocked(api.listExerciseLibrary).mockResolvedValue(page({ items: [item({ id: 'p3', name: 'Meu exercício', scope: 'private', gifUrl: null })] }));
+    const user = userEvent.setup({ applyAccept: false });
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Editar' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Este exercício ainda não tem GIF.')).toBeInTheDocument();
+    await user.upload(within(dialog).getByLabelText('Arquivo do GIF ou da imagem'), new File(['oi'], 'treino.pdf', { type: 'application/pdf' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Escolha um GIF ou uma imagem PNG, JPG ou WebP.');
+    expect(api.uploadExerciseGif).not.toHaveBeenCalled();
+  });
+
+  it('"Editar" de exercício criado por você: troca o GIF pelo do computador e remove; da biblioteca não tem essa opção', async () => {
+    vi.mocked(api.listExerciseLibrary).mockResolvedValue(page({ items: [item({ id: 'p3', name: 'Meu exercício', scope: 'private', gifUrl: '/exercise-media/velho' }), item()] }));
+    vi.mocked(api.uploadExerciseGif).mockResolvedValue({ id: 'p3', gifUrl: '/exercise-media/novo' });
+    vi.mocked(api.unlinkLibraryGif).mockResolvedValue();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click((await screen.findAllByRole('button', { name: 'Editar' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+    await user.upload(within(dialog).getByLabelText('Arquivo do GIF ou da imagem'), gif());
+    await waitFor(() => expect(api.uploadExerciseGif).toHaveBeenCalledWith('p3', expect.any(File)));
+    expect(await within(dialog).findByText('GIF enviado. O paciente já vê este GIF no treino.')).toBeInTheDocument();
+    await waitFor(() => expect(api.fetchExerciseMedia).toHaveBeenCalledWith('/exercise-media/novo'));
+    await user.click(within(dialog).getByRole('button', { name: 'Remover GIF' }));
+    expect(api.unlinkLibraryGif).toHaveBeenCalledWith('p3');
+    expect(await within(dialog).findByText('Este exercício ainda não tem GIF.')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+
+    await user.click(screen.getAllByRole('button', { name: 'Editar' })[1]);
+    const libraryDialog = await screen.findByRole('dialog');
+    expect(within(libraryDialog).queryByText('GIF de demonstração')).not.toBeInTheDocument();
   });
 });
 

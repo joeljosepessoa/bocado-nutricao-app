@@ -100,7 +100,7 @@ export function withoutPresignedUrls(_key: string, value: unknown): unknown {
  */
 export const PRIMARY_EXERCISE_MEDIA_QUERY = {
   where: { contentType: { startsWith: 'image/' } },
-  select: { storageKey: true, curationStatus: true },
+  select: { storageKey: true, curationStatus: true, sha256: true, sourceFileName: true },
   orderBy: [{ isPrimary: 'desc' as const }, { sortOrder: 'asc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
   take: 50,
 };
@@ -108,7 +108,22 @@ export const PRIMARY_EXERCISE_MEDIA_QUERY = {
 export interface ExerciseMediaRef {
   storageKey: string;
   curationStatus: ExerciseMediaCurationStatus;
+  sha256?: string | null;
+  sourceFileName?: string | null;
 }
+
+/**
+ * Marca, em ExerciseMedia.sourceFileName, o GIF/imagem ENVIADO pelo próprio
+ * profissional. Esse arquivo não fica no R2 da biblioteca: fica no storage geral
+ * (o mesmo das fotos) e é entregue pela nossa API em `/exercise-media/<sha256>`.
+ */
+export const UPLOADED_MEDIA_MARK = 'envio:';
+
+export const isUploadedMedia = (media: Pick<ExerciseMediaRef, 'sourceFileName'>) =>
+  media.sourceFileName?.startsWith(UPLOADED_MEDIA_MARK) === true;
+
+/** Caminho (relativo, autenticado) de uma mídia enviada pelo profissional. */
+export const uploadedMediaPath = (sha256: string) => `/exercise-media/${sha256}`;
 
 export interface ExerciseWithMedia {
   imageUrl: string | null;
@@ -187,6 +202,7 @@ export class ExerciseMediaStorage {
   async resolveImageUrl(exercise: ExerciseWithMedia): Promise<string | null> {
     const chosen = displayableMedia(exercise.media);
     if (!chosen && (exercise.media?.length ?? 0) > 0) return null;
+    if (chosen && isUploadedMedia(chosen)) return chosen.sha256 ? uploadedMediaPath(chosen.sha256) : null;
     const storageKey = chosen?.storageKey;
     if (storageKey) {
       const url = await this.presignedGetUrl(storageKey);

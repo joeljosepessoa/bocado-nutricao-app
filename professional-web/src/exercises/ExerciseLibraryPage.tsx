@@ -12,6 +12,7 @@ import type { ExerciseLibraryItem, ExercisePreset } from '../types/api';
 import styles from './ExerciseLibrary.module.css';
 import { SETS_SUGGESTIONS, setsText, type SetsSuggestion } from './presetText';
 import { pendingCount, WithoutGifTab, type LinkedGifs } from './WithoutGifTab';
+import { OwnGifUpload } from './OwnGifUpload';
 
 const PAGE_SIZE = 30;
 const MAIN_GROUPS = 8;
@@ -104,8 +105,61 @@ function PresetModal({ exercise, initial, onClose, onSaved }: { exercise: Exerci
   );
 }
 
-/** "Editar": nome, grupos musculares (vários) e equipamento. */
-function EditModal({ exercise, groupOptions, equipmentOptions, onClose, onSaved }: { exercise: ExerciseLibraryItem; groupOptions: string[]; equipmentOptions: string[]; onClose: () => void; onSaved: () => void }) {
+/** GIF do exercício criado pelo profissional: o atual, enviar outro do computador ou remover. */
+function OwnGifSection({ exercise, onChanged }: { exercise: ExerciseLibraryItem; onChanged: () => void }) {
+  const [gifUrl, setGifUrl] = useState(exercise.gifUrl);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const remove = useMutation({
+    mutationFn: () => api.unlinkLibraryGif(exercise.id),
+    onSuccess: () => {
+      setGifUrl(null);
+      setMessage('GIF removido.');
+      setError(null);
+      onChanged();
+    },
+    onError: (err) => setError(apiErrorMessage(err, 'Não foi possível remover o GIF.')),
+  });
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <strong>GIF de demonstração</strong>
+      {gifUrl ? (
+        <div style={{ maxWidth: 320 }}>
+          <ExercisePreview exercise={{ name: exercise.name, muscleGroup: null, equipment: null, imageUrl: gifUrl }} compact />
+        </div>
+      ) : (
+        <span style={{ color: 'var(--color-text-secondary)' }}>Este exercício ainda não tem GIF.</span>
+      )}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <OwnGifUpload
+          exerciseId={exercise.id}
+          label={gifUrl ? 'Trocar pelo GIF do computador' : 'Enviar GIF do computador'}
+          onUploaded={(url) => {
+            setGifUrl(url);
+            setMessage('GIF enviado. O paciente já vê este GIF no treino.');
+            setError(null);
+            onChanged();
+          }}
+        />
+        {gifUrl ? (
+          <Button type="button" size="small" variant="ghost" onClick={() => remove.mutate()} loading={remove.isPending}>
+            Remover GIF
+          </Button>
+        ) : null}
+      </div>
+      {message ? <span role="status">{message}</span> : null}
+      {error ? (
+        <div role="alert" style={{ color: 'var(--color-danger)' }}>
+          {error}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** "Editar": nome, grupos musculares (vários), equipamento e — nos criados pelo profissional — o GIF. */
+function EditModal({ exercise, groupOptions, equipmentOptions, onClose, onSaved, onGifChanged }: { exercise: ExerciseLibraryItem; groupOptions: string[]; equipmentOptions: string[]; onClose: () => void; onSaved: () => void; onGifChanged: () => void }) {
   const [name, setName] = useState(exercise.name);
   const [groups, setGroups] = useState<string[]>(exercise.muscleGroups);
   const [newGroup, setNewGroup] = useState('');
@@ -175,6 +229,7 @@ function EditModal({ exercise, groupOptions, equipmentOptions, onClose, onSaved 
             ))}
           </datalist>
         </label>
+        {exercise.scope === 'private' ? <OwnGifSection exercise={exercise} onChanged={onGifChanged} /> : null}
         {error ? (
           <div role="alert" style={{ color: 'var(--color-danger)' }}>
             {error}
@@ -459,6 +514,10 @@ export function ExerciseLibraryPage() {
           groupOptions={groupOptions}
           equipmentOptions={equipmentOptions}
           onClose={() => setEditing(null)}
+          onGifChanged={() => {
+            void queryClient.invalidateQueries({ queryKey: ['exercise-library'] });
+            void queryClient.invalidateQueries({ queryKey: ['exercises-without-gif'] });
+          }}
           onSaved={() => {
             setNotice('Exercício atualizado.');
             setEditing(null);
