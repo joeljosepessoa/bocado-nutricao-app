@@ -1,5 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BioimpedanceOrigin, BodyFatSource, EvaluationAuditAction, NotificationEventType, PhotoAngle } from '@prisma/client';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BioimpedanceOrigin, BodyFatSource, EvaluationAuditAction, NotificationEventType, PhotoAngle, ReportAuditAction } from '@prisma/client';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { CalculationService } from './calculation.service';
 import { AuditLogService } from './audit-log.service';
@@ -135,6 +135,8 @@ export interface RequestMeta {
 
 @Injectable()
 export class PhysicalEvaluationsService {
+  private readonly logger = new Logger(PhysicalEvaluationsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly calculation: CalculationService,
@@ -588,6 +590,45 @@ export class PhysicalEvaluationsService {
       action: EvaluationAuditAction.photo_deleted,
       ipAddress: meta.ipAddress,
     });
+  }
+
+  /**
+   * Exclui a avaliação de vez (ex.: feita no paciente errado): medidas, dobras, bioimpedância,
+   * cálculos, fotos, leituras da balança e relatórios gerados a partir dela, com os arquivos.
+   * Os registros de auditoria ficam (sem o vínculo com a avaliação, que deixa de existir).
+   */
+  async remove(professionalId: string, clientId: string, evaluationId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.assertOwnedEvaluation(professionalId, clientId, evaluationId);
+    const [photos, reports] = await Promise.all([
+      this.prisma.bodyPhoto.findMany({ where: { evaluationId }, select: { storageKey: true } }),
+      this.prisma.report.findMany({ where: { evaluationId }, select: { id: true, storageKey: true } }),
+    ]);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.scaleReading.deleteMany({ where: { evaluationId } });
+      await tx.report.deleteMany({ where: { evaluationId } });
+      await tx.bodyPhoto.deleteMany({ where: { evaluationId } });
+      await tx.measurements.deleteMany({ where: { evaluationId } });
+      await tx.skinfolds.deleteMany({ where: { evaluationId } });
+      await tx.bioimpedance.deleteMany({ where: { evaluationId } });
+      await tx.calculatedMetrics.deleteMany({ where: { evaluationId } });
+      await tx.physicalEvaluation.delete({ where: { id: evaluationId } });
+      if (reports.length) {
+        await tx.reportAuditLog.createMany({
+          data: reports.map(() => ({ professionalId, clientId, action: ReportAuditAction.purged, ipAddress: meta.ipAddress })),
+        });
+      }
+    });
+
+    const keys = [...photos.map((p) => p.storageKey), ...reports.map((r) => r.storageKey)].filter((k): k is string => !!k);
+    for (const key of keys) {
+      try {
+        await this.storage.delete(key);
+      } catch {
+        this.logger.warn(`Arquivo da avaliação excluída não pôde ser apagado (avaliação ${evaluationId}).`);
+      }
+    }
+    this.logger.log(`Avaliação ${evaluationId} excluída pelo profissional ${professionalId} (paciente ${clientId}).`);
   }
 
   async setRelease(

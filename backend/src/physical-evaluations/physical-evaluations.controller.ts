@@ -135,6 +135,17 @@ export class PhysicalEvaluationsController {
     return this.evaluationsService.update(user.id, clientId, id, dto, meta(req));
   }
 
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('clientId') clientId: string,
+    @Param('id') id: string,
+    @Req() req: Request,
+  ): Promise<void> {
+    await this.evaluationsService.remove(user.id, clientId, id, meta(req));
+  }
+
   @Patch(':id/release')
   setRelease(
     @CurrentUser() user: AuthenticatedUser,

@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import * as api from '../../api/endpoints';
 import { Button } from '../../components/Button';
 import { DataTable } from '../../components/DataTable';
 import { Card } from '../../components/Card';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { apiErrorMessage } from '../../dietEditor/draftEdit';
+import type { ClientDetail, EvaluationListItem } from '../../types/api';
 import { formatDate, formatDelta, formatNumber, formatPercent } from '../../lib/format';
 
 const COMPARISON_FIELDS: Array<{ key: string; label: string; unit: string }> = [
@@ -27,6 +30,28 @@ export function EvaluationsTab() {
   const navigate = useNavigate();
   const [compareFrom, setCompareFrom] = useState<string | null>(null);
   const [compareTo, setCompareTo] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<EvaluationListItem | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const client = useOutletContext<{ client?: ClientDetail } | undefined>()?.client;
+
+  async function confirmDelete() {
+    if (!toDelete) return;
+    const id = toDelete.id;
+    try {
+      await api.deleteEvaluation(clientId!, id);
+    } catch (err) {
+      setDeleteError(apiErrorMessage(err, 'Não foi possível excluir a avaliação.'));
+      return;
+    }
+    setDeleteError(null);
+    if (compareFrom === id) setCompareFrom(null);
+    if (compareTo === id) setCompareTo(null);
+    queryClient.removeQueries({ queryKey: ['evaluation', clientId, id] });
+    for (const key of [['evaluations', clientId], ['latest-evaluation', clientId], ['evolution', clientId], ['reports', clientId], ['evaluation-compare', clientId], ['evaluations-summary'], ['reports-all']]) {
+      void queryClient.invalidateQueries({ queryKey: key });
+    }
+  }
 
   const { data, isLoading } = useQuery({
     queryKey: ['evaluations', clientId],
@@ -59,8 +84,46 @@ export function EvaluationsTab() {
           { key: 'weight', label: 'Peso', render: (row) => formatNumber(row.weightKg, ' kg') },
           { key: 'bmi', label: 'IMC', render: (row) => formatNumber(row.calculatedMetrics?.bmi ?? null) },
           { key: 'fat', label: '% gordura', render: (row) => formatNumber(row.calculatedMetrics?.bodyFatPercent ?? null, '%') },
+          {
+            key: 'actions',
+            label: '',
+            render: (row) => (
+              <div style={{ textAlign: 'right' }}>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="ghost"
+                  aria-label={`Excluir avaliação de ${formatDate(row.evaluatedAt)}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDeleteError(null);
+                    setToDelete(row);
+                  }}
+                >
+                  Excluir
+                </Button>
+              </div>
+            ),
+          },
         ]}
       />
+
+      {deleteError ? (
+        <div role="alert" style={{ color: 'var(--color-danger)', fontSize: 13 }}>
+          {deleteError}
+        </div>
+      ) : null}
+
+      {toDelete ? (
+        <ConfirmDialog
+          title="Excluir avaliação?"
+          description={`A avaliação de ${formatDate(toDelete.evaluatedAt)}${client ? ` de ${client.user.fullName}` : ''} será apagada de vez, com as medidas, dobras, bioimpedância, fotos e relatórios gerados a partir dela. Não dá para desfazer.`}
+          confirmLabel="Excluir avaliação"
+          danger
+          onConfirm={confirmDelete}
+          onClose={() => setToDelete(null)}
+        />
+      ) : null}
 
       {items.length >= 2 ? (
         <Card title="Comparar avaliações">

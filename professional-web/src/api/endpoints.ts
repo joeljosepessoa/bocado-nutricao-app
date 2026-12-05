@@ -297,6 +297,11 @@ export async function updateEvaluation(
   return res.data;
 }
 
+/** Exclui a avaliação de vez (fotos, leituras da balança e relatórios dela também). */
+export async function deleteEvaluation(clientId: string, evaluationId: string): Promise<void> {
+  await apiClient.delete(`/clients/${clientId}/evaluations/${evaluationId}`);
+}
+
 export async function setEvaluationRelease(
   clientId: string,
   evaluationId: string,
