@@ -165,72 +165,142 @@ interface ReportComparisonLike {
   skeletalMusclePercent: number | null;
 }
 
-function resumoPeriodRow(period: ResumoPeriod): string {
-  const c = period.comparison;
-  const days = c.previousEvaluatedAt ? daysBetween(c.previousEvaluatedAt, period.currentEvaluatedAt) : null;
-  return `
-    <tr>
-      <td>Tempo</td>
-      <td class="num">${days != null ? formatDuration(days) : '—'}</td>
-    </tr>
-    <tr><td>Peso</td><td class="num">${signed(c.weightKg, ' kg')}</td></tr>
-    <tr><td>Gordura</td><td class="num">${signed(c.bodyFatPercent, '%')} (${signed(c.fatMassKg, 'kg')})</td></tr>
-    <tr><td>Músculo esquelético</td><td class="num">${signed(c.skeletalMusclePercent, '%')} (${signed(c.skeletalMuscleMassKg, 'kg')})</td></tr>
-    <tr><td>Massa muscular</td><td class="num">${signed(c.musclePercent, '%')} (${signed(c.muscleMassKg, 'kg')})</td></tr>
-    <tr><td>Medidas tronco</td><td class="num">${signed(period.measurementsDelta?.trunkCm ?? null, ' cm')}</td></tr>
-    <tr><td>Medidas membros</td><td class="num">${signed(period.measurementsDelta?.limbsCm ?? null, ' cm')}</td></tr>`;
+type Better = 'up' | 'down' | undefined;
+
+interface ResumoRowDef {
+  label: string;
+  unit: string;
+  /** Valor desta avaliação; null = mostra só a diferença (ex.: soma das medidas). */
+  current: number | null;
+  delta: (period: ResumoPeriod) => number | null;
+  /** Diferença complementar entre parênteses (ex.: a mesma gordura em kg). */
+  extra?: { delta: (period: ResumoPeriod) => number | null; unit: string };
+  better?: Better;
+}
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/** Valor na avaliação de comparação = atual − diferença (as duas vêm do mesmo cálculo no serviço). */
+function valueBefore(current: number | null, delta: number | null): number | null {
+  return current == null || delta == null ? null : round2(current - delta);
+}
+
+function deltaTone(delta: number | null, better: Better): string {
+  if (delta == null || delta === 0 || !better) return '';
+  return (better === 'down') === delta < 0 ? ' delta-good' : ' delta-bad';
+}
+
+function deltaCell(row: ResumoRowDef, period: ResumoPeriod): string {
+  const delta = row.delta(period);
+  const extra = row.extra ? row.extra.delta(period) : null;
+  const extraHtml = row.extra && extra != null ? ` <span class="delta-extra">(${signed(extra, row.extra.unit)})</span>` : '';
+  return `<td class="num delta-cell${deltaTone(delta, row.better)}">${signed(delta, row.unit)}${extraHtml}</td>`;
+}
+
+function valueCell(value: number | null, unit: string, strong = false): string {
+  return `<td class="num${strong ? ' value-now' : ''}">${value == null ? '' : num(value, unit)}</td>`;
+}
+
+function resumoRows(core: EvaluationReportCore): ResumoRowDef[] {
+  return [
+    { label: 'Peso', unit: ' kg', current: core.weightKg, delta: (p) => p.comparison.weightKg },
+    {
+      label: '% de gordura',
+      unit: '%',
+      current: core.bodyFatPercent,
+      delta: (p) => p.comparison.bodyFatPercent,
+      extra: { delta: (p) => p.comparison.fatMassKg, unit: ' kg' },
+      better: 'down',
+    },
+    {
+      label: 'Massa muscular',
+      unit: ' kg',
+      current: core.composition?.muscleMassKg ?? null,
+      delta: (p) => p.comparison.muscleMassKg,
+      extra: { delta: (p) => p.comparison.musclePercent, unit: '%' },
+      better: 'up',
+    },
+    {
+      label: 'Músculo esquelético',
+      unit: ' kg',
+      current: core.composition?.skeletalMuscleMassKg ?? null,
+      delta: (p) => p.comparison.skeletalMuscleMassKg,
+      extra: { delta: (p) => p.comparison.skeletalMusclePercent, unit: '%' },
+      better: 'up',
+    },
+    { label: 'Medidas do tronco (soma)', unit: ' cm', current: null, delta: (p) => p.measurementsDelta?.trunkCm ?? null },
+    { label: 'Medidas dos membros (soma)', unit: ' cm', current: null, delta: (p) => p.measurementsDelta?.limbsCm ?? null },
+  ];
+}
+
+/** Quadros em destaque: quanto mudou desde a avaliação anterior, com o antes → agora embaixo. */
+function resumoHighlights(rows: ResumoRowDef[], last: ResumoPeriod): string {
+  const tiles = rows
+    .filter((row) => row.current != null && row.delta(last) != null)
+    .map((row) => {
+      const delta = row.delta(last);
+      const before = valueBefore(row.current, delta);
+      return `<div class="diff-tile${deltaTone(delta, row.better)}">
+        <div class="diff-tile-label">${row.label}</div>
+        <div class="diff-tile-value">${signed(delta, row.unit)}</div>
+        <div class="diff-tile-from">${num(before, row.unit)} → ${num(row.current, row.unit)}</div>
+      </div>`;
+    })
+    .join('');
+  return tiles ? `<div class="diff-tiles">${tiles}</div>` : '';
+}
+
+function headerWithDate(title: string, iso: string | null): string {
+  return `<th class="num">${title}${iso ? `<div class="th-date">${formatDate(iso)}</div>` : ''}</th>`;
+}
+
+function periodDuration(period: ResumoPeriod): string {
+  return period.comparison.previousEvaluatedAt ? formatDuration(daysBetween(period.comparison.previousEvaluatedAt, period.currentEvaluatedAt)) : '—';
 }
 
 /**
  * Sem histórico algum: mostra só que é a primeira avaliação, sem inventar
- * comparação nenhuma. Com 1 período (cliente, ou profissional com só uma
- * avaliação anterior): tabela de 2 colunas (Indicador/Variação). Com 2
- * períodos (profissional com 3+ avaliações): "Último" (desde a anterior) e
- * "Geral" (desde a primeira já registrada), lado a lado — como no relatório
- * de referência.
+ * comparação nenhuma. Com histórico: valor de antes, valor de agora e a
+ * diferença (verde quando melhorou, vermelho quando piorou, onde a direção
+ * boa é clara). Com 3+ avaliações (profissional), também a primeira avaliação
+ * e a diferença desde ela.
  */
 function resumoSection(core: EvaluationReportCore, last: ResumoPeriod | null, overall: ResumoPeriod | null): string {
   if (!last) {
     return `<h2 class="section-title">Resumo das avaliações</h2>
       <div class="comparison-empty">Esta é a primeira avaliação registrada — ainda não há histórico para comparar.</div>`;
   }
-  if (!overall) {
-    return `
-      <h2 class="section-title">Resumo das avaliações</h2>
-      <table class="data-table"><thead><tr><th>Indicador</th><th class="num">Desde a avaliação anterior</th></tr></thead>
-      <tbody>${resumoPeriodRow(last)}</tbody></table>`;
-  }
+  const periods = overall ? [last, overall] : [last];
+  const rows = resumoRows(core).filter((row) => periods.some((p) => row.delta(p) != null));
+
+  const head = [
+    '<th>Indicador</th>',
+    overall ? headerWithDate('Primeira', overall.comparison.previousEvaluatedAt) : '',
+    headerWithDate('Anterior', last.comparison.previousEvaluatedAt),
+    headerWithDate('Atual', core.evaluatedAt),
+    `<th class="num">Desde a avaliação anterior<div class="th-date">em ${periodDuration(last)}</div></th>`,
+    overall ? `<th class="num">Desde a primeira<div class="th-date">em ${periodDuration(overall)}</div></th>` : '',
+  ].join('');
+
+  const body = rows
+    .map(
+      (row) => `<tr><td>${row.label}</td>${overall ? valueCell(valueBefore(row.current, row.delta(overall)), row.unit) : ''}${valueCell(
+        valueBefore(row.current, row.delta(last)),
+        row.unit,
+      )}${valueCell(row.current, row.unit, true)}${deltaCell(row, last)}${overall ? deltaCell(row, overall) : ''}</tr>`,
+    )
+    .join('');
+
+  const hasColoredRows = rows.some((row) => row.better);
+  const legend = hasColoredRows
+    ? '<span class="delta-legend"><span class="delta-good">Verde</span>: mudou para melhor · <span class="delta-bad">Vermelho</span>: mudou para pior</span>'
+    : '';
   return `
-    <h2 class="section-title">Resumo das avaliações</h2>
-    <table class="data-table">
-      <thead><tr><th>Indicador</th><th class="num">Último</th><th class="num">Geral</th></tr></thead>
-      <tbody>
-        <tr><td>Tempo</td>
-          <td class="num">${last.comparison.previousEvaluatedAt ? formatDuration(daysBetween(last.comparison.previousEvaluatedAt, core.evaluatedAt)) : '—'}</td>
-          <td class="num">${overall.comparison.previousEvaluatedAt ? formatDuration(daysBetween(overall.comparison.previousEvaluatedAt, core.evaluatedAt)) : '—'}</td>
-        </tr>
-        <tr><td>Peso</td><td class="num">${signed(last.comparison.weightKg, ' kg')}</td><td class="num">${signed(overall.comparison.weightKg, ' kg')}</td></tr>
-        <tr><td>Gordura</td>
-          <td class="num">${signed(last.comparison.bodyFatPercent, '%')} (${signed(last.comparison.fatMassKg, 'kg')})</td>
-          <td class="num">${signed(overall.comparison.bodyFatPercent, '%')} (${signed(overall.comparison.fatMassKg, 'kg')})</td>
-        </tr>
-        <tr><td>Músculo esquelético</td>
-          <td class="num">${signed(last.comparison.skeletalMusclePercent, '%')} (${signed(last.comparison.skeletalMuscleMassKg, 'kg')})</td>
-          <td class="num">${signed(overall.comparison.skeletalMusclePercent, '%')} (${signed(overall.comparison.skeletalMuscleMassKg, 'kg')})</td>
-        </tr>
-        <tr><td>Massa muscular</td>
-          <td class="num">${signed(last.comparison.musclePercent, '%')} (${signed(last.comparison.muscleMassKg, 'kg')})</td>
-          <td class="num">${signed(overall.comparison.musclePercent, '%')} (${signed(overall.comparison.muscleMassKg, 'kg')})</td>
-        </tr>
-        <tr><td>Medidas tronco</td>
-          <td class="num">${signed(last.measurementsDelta?.trunkCm ?? null, ' cm')}</td>
-          <td class="num">${signed(overall.measurementsDelta?.trunkCm ?? null, ' cm')}</td>
-        </tr>
-        <tr><td>Medidas membros</td>
-          <td class="num">${signed(last.measurementsDelta?.limbsCm ?? null, ' cm')}</td>
-          <td class="num">${signed(overall.measurementsDelta?.limbsCm ?? null, ' cm')}</td>
-        </tr>
-      </tbody>
+    <h2 class="section-title">Resumo das avaliações${legend}</h2>
+    ${resumoHighlights(rows, last)}
+    <table class="data-table resumo-table">
+      <thead><tr>${head}</tr></thead>
+      <tbody>${body}</tbody>
     </table>`;
 }
 
@@ -474,24 +544,74 @@ function percentOf(massKg: number | null, weightKg: number | null): number | nul
   return Math.round((massKg / weightKg) * 1000) / 10;
 }
 
+const DIFF_TABLE_MAX_ROWS = 6;
+
+const DIFF_COLUMNS: Array<{ label: string; unit: string; better?: Better; pick: (p: ReportSeriesPoint) => number | null }> = [
+  { label: 'Peso', unit: ' kg', pick: (p) => p.weightKg },
+  { label: '% de gordura', unit: '%', better: 'down', pick: (p) => p.bodyFatPercent },
+  { label: 'Massa gorda', unit: ' kg', better: 'down', pick: (p) => p.fatMassKg },
+  { label: 'Massa magra', unit: ' kg', better: 'up', pick: (p) => p.leanMassKg },
+  { label: 'Massa muscular', unit: ' kg', better: 'up', pick: (p) => p.muscleMassKg },
+];
+
+/** Tabela "de uma avaliação para outra": valor de cada avaliação e quanto mudou desde a anterior. */
+function differenceTable(series: ReportSeriesPoint[]): string {
+  if (series.length < 2) return '';
+  const columns = DIFF_COLUMNS.filter((col) => series.filter((p) => col.pick(p) != null).length >= 2);
+  if (!columns.length) return '';
+  const start = Math.max(0, series.length - DIFF_TABLE_MAX_ROWS);
+  const rows = series
+    .slice(start)
+    .map((point, offset) => {
+      const index = start + offset;
+      const previous = index > 0 ? series[index - 1] : null;
+      const cells = columns
+        .map((col) => {
+          const value = col.pick(point);
+          const before = previous ? col.pick(previous) : null;
+          const delta = value != null && before != null ? round2(value - before) : null;
+          const deltaHtml = delta == null ? '' : `<div class="diff-delta${deltaTone(delta, col.better)}">${signed(delta, col.unit)}</div>`;
+          return `<td class="num">${value == null ? '—' : num(value, col.unit)}${deltaHtml}</td>`;
+        })
+        .join('');
+      return `<tr><td>${formatDate(point.evaluatedAt)}</td>${cells}</tr>`;
+    })
+    .join('');
+  const note = start > 0 ? ` (últimas ${DIFF_TABLE_MAX_ROWS} avaliações)` : '';
+  return renderChartCard(
+    'Diferença de uma avaliação para outra',
+    `Valor de cada avaliação e, embaixo, quanto mudou desde a anterior${note}. Verde: melhorou · vermelho: piorou.`,
+    `<table class="data-table diff-table"><thead><tr><th>Avaliação</th>${columns.map((c) => `<th class="num">${c.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`,
+  );
+}
+
 function evolutionChartsPage(data: ProfessionalEvaluationReportData): string {
   const series = data.series;
   const labels = series.map((p) => formatShortDate(p.evaluatedAt));
+  const labelled = { showValues: true, showDeltas: true };
 
-  const weightChart = renderMetricChart('Peso corporal', labels, [{ label: 'Peso', unit: 'kg', color: CHART_GREEN, values: series.map((p) => p.weightKg) }]);
+  const weightChart = renderMetricChart('Peso corporal', labels, [{ label: 'Peso', unit: 'kg', color: CHART_GREEN, values: series.map((p) => p.weightKg) }], labelled);
 
-  const percentChart = renderMetricChart('Músculo e gordura em percentual', labels, [
-    { label: '% Gordura corporal', unit: '%', color: CHART_AMBER, values: series.map((p) => p.bodyFatPercent) },
-    { label: '% Massa muscular', unit: '%', color: CHART_GREEN, values: series.map(muscleMassPercent) },
-  ]);
+  const percentChart = renderMetricChart(
+    'Músculo e gordura em percentual',
+    labels,
+    [
+      { label: '% Gordura corporal', unit: '%', color: CHART_AMBER, values: series.map((p) => p.bodyFatPercent), better: 'down' },
+      { label: '% Massa muscular', unit: '%', color: CHART_GREEN, values: series.map(muscleMassPercent), better: 'up' },
+    ],
+    labelled,
+  );
 
-  const waterChart = renderMetricChart('Água corporal', labels, [{ label: 'Água corporal', unit: '%', color: CHART_GREEN, values: series.map((p) => p.bodyWaterPercent) }]);
+  const waterChart = renderMetricChart('Água corporal', labels, [{ label: 'Água corporal', unit: '%', color: CHART_GREEN, values: series.map((p) => p.bodyWaterPercent) }], labelled);
+
+  const diff = differenceTable(series);
 
   return `
   <div class="page-break">
     <h1 class="page-title">Evolução gráfica</h1>
     <div class="chart-grid-page">
       <div class="full">${weightChart}</div>
+      ${diff ? `<div class="full">${diff}</div>` : ''}
       ${biCompartimentalPie(data)}
       ${tetraCompartimentalPie(data)}
       ${percentChart}

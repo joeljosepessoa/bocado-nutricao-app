@@ -263,23 +263,52 @@ describe('Templates de relatório', () => {
     expect(html.match(/<svg[^>]*class="pie-chart-svg"/g)?.length).toBe(2);
   });
 
-  it('com 3+ avaliações, o resumo mostra a tabela dupla Último/Geral; com só 1 avaliação anterior, mostra 1 coluna só', () => {
+  it('com 3+ avaliações, o resumo mostra primeira/anterior/atual e as duas diferenças; com só 1 avaliação anterior, só anterior/atual', () => {
     const dualPeriodData: ProfessionalEvaluationReportData = { ...core, generatedAt: '2026-01-15T00:00:00Z' };
     const dualHtml = renderProfessionalReportHtml(dualPeriodData);
-    expect(dualHtml).toContain('<th class="num">Último</th><th class="num">Geral</th>');
-    expect(dualHtml).toContain('-2 kg'); // delta "Último" (peso: 62→60)
-    expect(dualHtml).toContain('-5 kg'); // delta "Geral" (peso: 65→60)
+    const br = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
+    expect(dualHtml).toContain(`Primeira<div class="th-date">${br('2025-06-01T00:00:00Z')}</div>`);
+    expect(dualHtml).toContain(`Anterior<div class="th-date">${br('2025-10-01T00:00:00Z')}</div>`);
+    expect(dualHtml).toContain('Desde a primeira');
+    // Peso: 65 → 62 → 60 (valores de antes = atual − diferença)
+    expect(dualHtml).toContain('<tr><td>Peso</td><td class="num">65 kg</td><td class="num">62 kg</td><td class="num value-now">60 kg</td>');
+    expect(dualHtml).toContain('-2 kg'); // delta "anterior" (peso: 62→60)
+    expect(dualHtml).toContain('-5 kg'); // delta "primeira" (peso: 65→60)
 
     const singlePeriodData: ProfessionalEvaluationReportData = {
       ...core,
       generatedAt: '2026-01-15T00:00:00Z',
       overallComparison: null,
       first: null,
-      series: [core.series[1], core.series[2]], // só 1 avaliação antes da atual → sem "Geral" distinto
+      series: [core.series[1], core.series[2]], // só 1 avaliação antes da atual → sem "primeira" distinta
     };
     const singleHtml = renderProfessionalReportHtml(singlePeriodData);
-    expect(singleHtml).not.toContain('<th class="num">Último</th><th class="num">Geral</th>');
+    expect(singleHtml).not.toContain('Desde a primeira');
     expect(singleHtml).toContain('Desde a avaliação anterior');
+  });
+
+  it('a diferença aparece em destaque, verde quando melhora e vermelha quando piora', () => {
+    const html = renderClientReportHtml({ ...core, generatedAt: '2026-01-15T00:00:00Z' });
+    // % de gordura caiu 1 ponto (21 → 20): verde, com o antes → agora
+    expect(html).toMatch(/<div class="diff-tile delta-good">\s*<div class="diff-tile-label">% de gordura<\/div>\s*<div class="diff-tile-value">-1%<\/div>\s*<div class="diff-tile-from">21% → 20%<\/div>/);
+    // Peso não tem direção certa (depende do objetivo): fica neutro
+    expect(html).toMatch(/<div class="diff-tile">\s*<div class="diff-tile-label">Peso<\/div>/);
+
+    const worse = renderClientReportHtml({ ...core, comparison: { ...core.comparison!, muscleMassKg: -1.5 }, generatedAt: '2026-01-15T00:00:00Z' });
+    expect(worse).toMatch(/<div class="diff-tile delta-bad">\s*<div class="diff-tile-label">Massa muscular<\/div>\s*<div class="diff-tile-value">-1,5 kg<\/div>/);
+    expect(worse).toContain('Vermelho</span>: mudou para pior');
+  });
+
+  it('página de evolução: valor em cada ponto, diferença entre pontos e a tabela de uma avaliação para outra', () => {
+    const html = renderProfessionalReportHtml({ ...core, generatedAt: '2026-01-15T00:00:00Z' });
+    expect(html).toContain('class="chart-value-label" text-anchor="middle">65</text>');
+    expect(html).toContain('-3 kg</text>'); // 65 → 62
+    expect(html).toContain('Diferença de uma avaliação para outra');
+    const table = html.slice(html.indexOf('class="data-table diff-table"'), html.indexOf('</table>', html.indexOf('class="data-table diff-table"')));
+    expect(table.match(/<tr><td>/g)?.length).toBe(3);
+    expect(table).toContain(`<td>${new Date('2025-10-01T00:00:00Z').toLocaleDateString('pt-BR')}</td><td class="num">62 kg<div class="diff-delta">-3 kg</div></td>`);
+    // % de gordura caiu de 23 para 21: verde
+    expect(table).toContain('21%<div class="diff-delta delta-good">-2%</div>');
   });
 
   it('as pizzas de composição corporal aparecem só quando há % de gordura e peso calculados nesta avaliação', () => {

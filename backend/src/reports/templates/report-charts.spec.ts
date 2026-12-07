@@ -79,3 +79,26 @@ describe('renderMetricChart', () => {
     expect(html).not.toContain('nullkg');
   });
 });
+
+describe('renderLineChartSvg — valores e diferenças', () => {
+  it('escreve o valor em cada ponto e a diferença colorida no meio de cada trecho', () => {
+    const html = renderLineChartSvg({
+      labels: ['01/09', '28/10', '07/12'],
+      series: [{ label: '% Gordura', unit: '%', color: '#b5651d', values: [20.1, 17.6, 18.1], better: 'down' }],
+      showValues: true,
+      showDeltas: true,
+    });
+    expect(html).toContain('>20,1</text>');
+    expect(html).toContain('>17,6</text>');
+    expect(html).toMatch(/fill="#1f7a5c">-2,5%<\/text>/); // caiu: melhorou
+    expect(html).toMatch(/fill="#c0504d">\+0,5%<\/text>/); // subiu: piorou
+  });
+
+  it('sem direção definida a diferença fica neutra; sem as opções nada é escrito', () => {
+    const neutral = renderLineChartSvg({ labels: ['a', 'b'], series: [{ label: 'Peso', unit: 'kg', color: '#000', values: [100.6, 96.3] }], showDeltas: true });
+    expect(neutral).toMatch(/fill="#54635a">-4,3 kg<\/text>/);
+    const plain = renderLineChartSvg({ labels: ['a', 'b'], series: [{ label: 'Peso', unit: 'kg', color: '#000', values: [100.6, 96.3] }] });
+    expect(plain).not.toContain('chart-value-label');
+    expect(plain).not.toContain('chart-delta-label');
+  });
+});

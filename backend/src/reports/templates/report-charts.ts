@@ -32,6 +32,28 @@ export interface ChartSeriesInput {
   color: string;
   unit: string;
   values: Array<number | null>;
+  /** Para onde a mudança é boa: a diferença entre pontos sai verde (melhorou) ou vermelha (piorou). Sem valor: neutra. */
+  better?: 'up' | 'down';
+}
+
+/** Rótulo de valor num ponto: até 2 casas, vírgula decimal ("93,95"). */
+function formatPointValue(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return String(rounded).replace('.', ',');
+}
+
+function formatSignedDelta(delta: number): string {
+  const rounded = Math.round(delta * 100) / 100;
+  return `${rounded > 0 ? '+' : ''}${String(rounded).replace('.', ',')}`;
+}
+
+const DELTA_GOOD = '#1f7a5c';
+const DELTA_BAD = '#c0504d';
+const DELTA_NEUTRAL = '#54635a';
+
+function deltaColor(delta: number, better: 'up' | 'down' | undefined): string {
+  if (!better || delta === 0) return DELTA_NEUTRAL;
+  return (better === 'down') === delta < 0 ? DELTA_GOOD : DELTA_BAD;
 }
 
 export interface ReferenceLine {
@@ -47,6 +69,10 @@ export interface LineChartOptions {
   height?: number;
   /** Linhas horizontais de referência (ex.: pressão até 120/80) — sempre dentro da escala. */
   referenceLines?: ReferenceLine[];
+  /** Escreve o valor em cada ponto. */
+  showValues?: boolean;
+  /** Escreve a diferença entre dois pontos seguidos no meio do trecho (só em gráfico de 1 série). */
+  showDeltas?: boolean;
 }
 
 /**
@@ -60,7 +86,7 @@ export function renderLineChartSvg(opts: LineChartOptions): string {
   const height = opts.height ?? 220;
   const paddingLeft = 40;
   const paddingRight = 14;
-  const paddingTop = 14;
+  const paddingTop = opts.showValues ? 22 : 14;
   const paddingBottom = 26;
   const plotWidth = width - paddingLeft - paddingRight;
   const plotHeight = height - paddingTop - paddingBottom;
@@ -82,7 +108,8 @@ export function renderLineChartSvg(opts: LineChartOptions): string {
   min -= pad;
   max += pad;
 
-  const xFor = (i: number) => (n === 1 ? paddingLeft + plotWidth / 2 : paddingLeft + (plotWidth * i) / (n - 1));
+  const inset = opts.showValues ? 16 : 0;
+  const xFor = (i: number) => (n === 1 ? paddingLeft + plotWidth / 2 : paddingLeft + inset + ((plotWidth - inset * 2) * i) / (n - 1));
   const yFor = (v: number) => paddingTop + plotHeight - ((v - min) / (max - min)) * plotHeight;
 
   const gridLines = [0, 1, 2, 3].map((i) => {
@@ -122,7 +149,27 @@ export function renderLineChartSvg(opts: LineChartOptions): string {
         .join('');
       // Só desenha a linha se houver pelo menos um segmento (ponto isolado fica só como marcador).
       const pathEl = path.includes('L') ? `<path d="${path.trim()}" fill="none" stroke="${s.color}" stroke-width="2" />` : '';
-      return pathEl + dots;
+      const valueLabels = opts.showValues
+        ? s.values
+            .map((v, i) =>
+              v == null ? '' : `<text x="${xFor(i).toFixed(1)}" y="${(yFor(v) - 6).toFixed(1)}" class="chart-value-label" text-anchor="middle">${formatPointValue(v)}</text>`,
+            )
+            .join('')
+        : '';
+      const deltaLabels =
+        opts.showDeltas && opts.series.length === 1
+          ? s.values
+              .map((v, i) => {
+                const prev = i > 0 ? s.values[i - 1] : null;
+                if (v == null || prev == null) return '';
+                const delta = v - prev;
+                const x = (xFor(i - 1) + xFor(i)) / 2;
+                const y = (yFor(prev) + yFor(v)) / 2 + 13;
+                return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" class="chart-delta-label" text-anchor="middle" fill="${deltaColor(delta, s.better)}">${formatSignedDelta(delta)}${s.unit === '%' ? '' : ' '}${escapeHtml(s.unit)}</text>`;
+              })
+              .join('')
+          : '';
+      return pathEl + dots + valueLabels + deltaLabels;
     })
     .join('');
 
@@ -318,11 +365,16 @@ function formatValueTile(label: string, value: number | null, unit: string): str
  * 2+ avaliações; com 1 avaliação só, mostra um cartão de valor atual em vez
  * de um gráfico quebrado/vazio (exigência explícita do relatório).
  */
-export function renderMetricChart(title: string, labels: string[], series: ChartSeriesInput[]): string {
+export function renderMetricChart(
+  title: string,
+  labels: string[],
+  series: ChartSeriesInput[],
+  options: { showValues?: boolean; showDeltas?: boolean } = {},
+): string {
   const hasEnoughPoints = labels.length >= 2 && series.some((s) => s.values.filter((v) => v != null).length >= 2);
 
   const body = hasEnoughPoints
-    ? renderLineChartSvg({ labels, series })
+    ? renderLineChartSvg({ labels, series, ...options })
     : `<div class="chart-single-value">${series.map((s) => formatValueTile(s.label, s.values.length ? s.values[s.values.length - 1] : null, s.unit)).join('')}</div>`;
 
   return `<div class="chart-card"><h3 class="chart-title">${escapeHtml(title)}</h3>${body}</div>`;
